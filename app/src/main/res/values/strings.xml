@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Sleep Audio</string>
+    <string name="app_name">Sleep Audio Control</string>
 
     <string name="extra_quiet">Extra quiet</string>
     <string name="extra_quiet_summary">Lowers all audio below the quietest system volume step</string>

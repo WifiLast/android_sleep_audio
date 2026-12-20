@@ -13,3 +13,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+# Google Play upload key: never commit
+keystore.properties
+*.jks
+*.keystore

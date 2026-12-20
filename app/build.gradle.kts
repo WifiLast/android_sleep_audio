@@ -1,26 +1,61 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
 
+/**
+ * Upload-key settings for Google Play, kept out of git in keystore.properties:
+ *   storeFile=C:/path/to/upload-keystore.jks
+ *   storePassword=...
+ *   keyAlias=upload
+ *   keyPassword=...
+ */
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val hasUploadKey = keystoreProperties.getProperty("storeFile") != null
+
 android {
-    namespace = "com.example.android_sleep_audio"
+    namespace = "io.github.wifilast.sleepaudio"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "com.example.android_sleep_audio"
+        applicationId = "io.github.wifilast.sleepaudio"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        // Increase versionCode for every upload to Google Play.
+        versionCode = 2
+        versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasUploadKey) {
+            create("upload") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            // Without keystore.properties the release build is signed with the debug key for
+            // local testing only; Google Play rejects debug-signed uploads.
+            signingConfig = if (hasUploadKey) {
+                signingConfigs.getByName("upload")
+            } else {
+                logger.warn("keystore.properties not found: release is debug-signed (not uploadable).")
+                signingConfigs.getByName("debug")
+            }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
