@@ -1,0 +1,53 @@
+<resources>
+    <string name="app_name">Sleep Audio</string>
+
+    <string name="extra_quiet">Extra quiet</string>
+    <string name="extra_quiet_summary">Lowers all audio below the quietest system volume step</string>
+    <string name="fine_volume">Fine volume</string>
+    <string name="relative_level">≈ %1$s %% of the current system volume</string>
+    <string name="step_quieter">−0.5 dB</string>
+    <string name="step_louder">+0.5 dB</string>
+
+    <string name="system_volume">System media volume</string>
+    <string name="system_volume_value">Step %1$d of %2$d</string>
+    <string name="system_volume_hint">Tip: set the system volume to a low step, then fine-tune with the slider above.</string>
+    <string name="system_down">Down</string>
+    <string name="system_up">Up</string>
+
+    <string name="mode_title">Attach method</string>
+    <string name="mode_global">Global (all audio)</string>
+    <string name="mode_global_summary">Works on most devices. If the slider has no effect, switch to per-app.</string>
+    <string name="mode_session">Per app</string>
+    <string name="mode_session_summary">For players that support equalizer apps. Start playback after enabling.</string>
+
+    <string name="status_idle">Off</string>
+    <string name="status_global">Active on global output</string>
+    <string name="status_sessions">Active on %1$d player session(s)</string>
+
+    <string name="notification_channel_name">Volume control</string>
+    <string name="notification_channel_description">Shows while extra-quiet mode is running</string>
+    <string name="notification_title">Extra quiet is on</string>
+    <string name="notification_text">Fine volume %1$s</string>
+    <string name="action_quieter">Quieter</string>
+    <string name="action_louder">Louder</string>
+    <string name="action_stop">Stop</string>
+    <string name="tile_label">Extra quiet</string>
+
+    <string name="tab_volume">Volume</string>
+    <string name="tab_equalizer">Equalizer</string>
+    <string name="eq_presets_title">Presets</string>
+    <string name="eq_preset_custom">Custom settings</string>
+    <string name="eq_bands_title">Frequency bands</string>
+    <string name="eq_bands_summary">Each band can only be lowered (0 to −24 dB in 0.5 dB steps), so the equalizer never makes anything louder.</string>
+    <string name="eq_inactive_hint">Turn on Extra quiet to hear the equalizer.</string>
+    <string name="eq_preset_flat">Flat</string>
+    <string name="eq_preset_sleep">Sleep</string>
+    <string name="eq_preset_soft_bass">Soft bass</string>
+    <string name="eq_preset_voice">Voice</string>
+    <string name="eq_preset_dark">Dark</string>
+    <string name="eq_preset_flat_summary">No frequency changes.</string>
+    <string name="eq_preset_sleep_summary">Softens hiss, cymbals and sibilance plus deep rumble for a calm, warm sound.</string>
+    <string name="eq_preset_soft_bass_summary">Tames booming bass and kick drums.</string>
+    <string name="eq_preset_voice_summary">Keeps speech clear, removes rumble and hiss. For podcasts and audiobooks.</string>
+    <string name="eq_preset_dark_summary">Strong treble cut for a dark, distant sound.</string>
+</resources>
