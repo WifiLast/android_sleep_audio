@@ -13,6 +13,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import com.example.android_sleep_audio.audio.HearingProfile
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,6 +39,8 @@ import com.example.android_sleep_audio.service.ControlState
 fun EqualizerScreen(
     state: ControlState,
     onEqChange: (List<Float>) -> Unit,
+    onClarityChange: (Boolean) -> Unit,
+    onHearingAgeChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -58,6 +62,7 @@ fun EqualizerScreen(
                 )
             }
         }
+        ClarityHearingCard(state, onClarityChange, onHearingAgeChange)
         PresetCard(state.eqDb, onEqChange)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
@@ -84,6 +89,79 @@ fun EqualizerScreen(
         }
     }
 }
+
+@Composable
+private fun ClarityHearingCard(
+    state: ControlState,
+    onClarityChange: (Boolean) -> Unit,
+    onHearingAgeChange: (Int) -> Unit,
+) {
+    var age by remember { mutableFloatStateOf(state.hearingAge.takeIf { it > 0 }?.toFloat() ?: DEFAULT_AGE) }
+    LaunchedEffect(state.hearingAge) { if (state.hearingAge > 0) age = state.hearingAge.toFloat() }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.clarity_hearing_title), style = MaterialTheme.typography.titleMedium)
+            SwitchRow(
+                title = stringResource(R.string.clarity),
+                summary = stringResource(R.string.clarity_summary),
+                checked = state.clarity,
+                onChange = onClarityChange,
+            )
+            SwitchRow(
+                title = stringResource(R.string.hearing_age),
+                summary = stringResource(R.string.hearing_age_summary),
+                checked = state.hearingAge > 0,
+                onChange = { on -> onHearingAgeChange(if (on) age.toInt() else 0) },
+            )
+            if (state.hearingAge > 0) {
+                Text(
+                    stringResource(R.string.hearing_age_value, age.toInt()),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Slider(
+                    value = age,
+                    onValueChange = { age = it },
+                    onValueChangeFinished = { onHearingAgeChange(age.toInt()) },
+                    valueRange = HearingProfile.MIN_AGE.toFloat()..HearingProfile.MAX_AGE.toFloat(),
+                    steps = HearingProfile.MAX_AGE - HearingProfile.MIN_AGE - 1,
+                    modifier = Modifier.semantics { contentDescription = "Age" },
+                )
+            }
+            Text(
+                stringResource(R.string.total_eq_title),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Equalizer.BAND_CENTERS_HZ.forEachIndexed { band, hz ->
+                    Text(
+                        "${Equalizer.label(hz)} ${"%.1f".format(state.totalEqDb[band])}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            Text(stringResource(R.string.total_eq_summary), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(summary, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            modifier = Modifier.semantics { contentDescription = title },
+        )
+    }
+}
+
+private const val DEFAULT_AGE = 50f
 
 @Composable
 private fun PresetCard(bands: List<Float>, onEqChange: (List<Float>) -> Unit) {

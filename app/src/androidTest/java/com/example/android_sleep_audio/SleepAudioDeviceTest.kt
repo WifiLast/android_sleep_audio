@@ -32,6 +32,7 @@ import org.junit.Rule
 import org.junit.Test
 import androidx.compose.ui.test.performScrollTo
 import com.example.android_sleep_audio.audio.ScheduleConfig
+import com.example.android_sleep_audio.audio.HearingProfile
 import com.example.android_sleep_audio.audio.SleepSchedule
 import com.example.android_sleep_audio.data.SettingsStore
 import org.junit.runner.RunWith
@@ -52,7 +53,9 @@ class SleepAudioDeviceTest {
     @Before
     fun disableSchedule() {
         savedSchedule = SettingsStore(context).schedule
-        wasRunning = AudioControlService.state.value.running
+        // Extra quiet is on by default, so the launched activity starts the service itself.
+        wasRunning = SettingsStore(context).enabled
+        if (wasRunning) waitFor("auto-started on launch") { AudioControlService.state.value.running }
         compose.runOnUiThread {
             AudioControlService.stop(context)
             AudioControlService.setSchedule(context, savedSchedule.copy(enabled = false))
@@ -97,6 +100,62 @@ class SleepAudioDeviceTest {
             assertTrue("DynamicsProcessing on active output $name ($devices)", hasEffect)
         }
         if (active.isEmpty()) Log.i(TAG, "nothing playing; no active output to check")
+    }
+
+    @Test
+    fun clarityAndAgeShapeTheAppliedEqualizer() {
+        val saved = AudioControlService.state.value
+        compose.runOnUiThread {
+            AudioControlService.setMode(context, EngineMode.GLOBAL)
+            AudioControlService.setEq(context, Equalizer.FLAT)
+            AudioControlService.setClarity(context, false)
+            AudioControlService.setHearingAge(context, 0)
+            AudioControlService.start(context)
+        }
+        waitFor("service running") { AudioControlService.state.value.running }
+        waitFor("flat total") { AudioControlService.state.value.totalEqDb == Equalizer.FLAT }
+
+        compose.onNodeWithText("Equalizer").performClick()
+        compose.onNodeWithContentDescription("Clarity").performScrollTo().performClick()
+        waitFor("clarity applied") { AudioControlService.state.value.totalEqDb == Equalizer.CLARITY }
+
+        compose.onNodeWithContentDescription("Adjust for my age").performScrollTo().performClick()
+        waitFor("age 50 applied") { AudioControlService.state.value.hearingAge == 50 }
+        val expected = Equalizer.combine(Equalizer.CLARITY, HearingProfile.compensationDb(50))
+        waitFor("clarity + age total") { AudioControlService.state.value.totalEqDb == expected }
+        assertTrue("never louder", AudioControlService.state.value.totalEqDb.all { it <= 0f })
+        assertEquals("user EQ untouched", Equalizer.FLAT, AudioControlService.state.value.eqDb)
+
+        compose.runOnUiThread {
+            AudioControlService.setClarity(context, saved.clarity)
+            AudioControlService.setHearingAge(context, saved.hearingAge)
+            AudioControlService.setEq(context, saved.eqDb)
+        }
+    }
+
+    @Test
+    fun extraQuietIsOnByDefault() {
+        // Settings saved before defaults v2 (enabled = false) are switched on once.
+        val prefs = context.getSharedPreferences("sleep_audio_settings", android.content.Context.MODE_PRIVATE)
+        val before = prefs.all
+        try {
+            prefs.edit().clear().putBoolean("enabled", false).commit()
+            assertTrue("migrated to on", SettingsStore(context).enabled)
+            prefs.edit().clear().commit()
+            assertTrue("fresh install on", SettingsStore(context).enabled)
+            assertTrue("clarity on by default", SettingsStore(context).clarity)
+        } finally {
+            prefs.edit().clear().apply {
+                before.forEach { (key, value) ->
+                    when (value) {
+                        is Boolean -> putBoolean(key, value)
+                        is Int -> putInt(key, value)
+                        is Float -> putFloat(key, value)
+                        is String -> putString(key, value)
+                    }
+                }
+            }.commit()
+        }
     }
 
     @Test
@@ -189,7 +248,7 @@ class SleepAudioDeviceTest {
         waitFor("service running") { AudioControlService.state.value.running }
 
         compose.onNodeWithText("Equalizer").performClick()
-        compose.onNodeWithText("Sleep").performClick()
+        compose.onNodeWithText("Sleep").performScrollTo().performClick()
         waitFor("sleep preset in service") {
             AudioControlService.state.value.eqDb == Equalizer.Preset.SLEEP.bandsDb
         }
@@ -200,7 +259,7 @@ class SleepAudioDeviceTest {
             com.example.android_sleep_audio.data.SettingsStore(context).eqDb,
         )
 
-        compose.onNodeWithText("Flat").performClick()
+        compose.onNodeWithText("Flat").performScrollTo().performClick()
         waitFor("flat preset in service") { AudioControlService.state.value.eqDb == Equalizer.FLAT }
 
         compose.runOnUiThread { AudioControlService.stop(context) }

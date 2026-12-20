@@ -52,6 +52,14 @@
     <string name="sleep_hours_eq">Apply the Sleep equalizer</string>
     <string name="sleep_hours_night">Turn on night mode</string>
     <string name="night_mode_automatic">On automatically during sleep hours</string>
+    <string name="clarity_hearing_title">Clarity &amp; hearing</string>
+    <string name="clarity">Clarity</string>
+    <string name="clarity_summary">Keeps speech and melody (1–4 kHz) at full level and trims rumble, boxiness and harshness, so quiet audio stays clear.</string>
+    <string name="hearing_age">Adjust for my age</string>
+    <string name="hearing_age_summary">High frequencies get harder to hear with age. Keeps them at full level and lowers the frequencies you still hear well (ISO 7029 typical values).</string>
+    <string name="hearing_age_value">Age: %1$d</string>
+    <string name="total_eq_title">Applied to the audio (dB)</string>
+    <string name="total_eq_summary">Equalizer + clarity + age adjustment. Your fine volume is the ceiling for every frequency: nothing gets louder.</string>
     <string name="eq_schedule_active">Sleep hours: the Sleep preset is applied automatically. Changes you make now last until %1$s, then your daytime equalizer returns.</string>
     <string name="sleep_timer_off">Off</string>
     <string name="sleep_timer_minutes">%1$d min</string>
