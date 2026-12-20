@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.android_sleep_audio.R
 import com.example.android_sleep_audio.audio.Equalizer
+import com.example.android_sleep_audio.audio.SleepSchedule
 import com.example.android_sleep_audio.service.AudioControlService
 import com.example.android_sleep_audio.service.ControlState
 
@@ -44,6 +45,19 @@ fun EqualizerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (state.scheduleActive && state.schedule.applySleepEq) {
+            Card(Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(
+                        R.string.eq_schedule_active,
+                        SleepSchedule.formatMinute(state.schedule.endMinute),
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(16.dp),
+                )
+            }
+        }
         PresetCard(state.eqDb, onEqChange)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {

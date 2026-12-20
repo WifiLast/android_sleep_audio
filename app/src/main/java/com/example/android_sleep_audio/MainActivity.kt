@@ -24,7 +24,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.example.android_sleep_audio.ui.EqualizerScreen
+import com.example.android_sleep_audio.ui.StudiesScreen
 import androidx.core.content.ContextCompat
+import com.example.android_sleep_audio.data.SettingsStore
 import com.example.android_sleep_audio.service.AudioControlService
 import com.example.android_sleep_audio.ui.HomeScreen
 import com.example.android_sleep_audio.ui.theme.Android_Sleep_AudioTheme
@@ -33,6 +35,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AudioControlService.initState(this)
+        // Extra quiet is on by default: resume it whenever the app opens and it should be on.
+        if (SettingsStore(this).enabled) ensureRunning()
         enableEdgeToEdge()
         setContent {
             Android_Sleep_AudioTheme {
@@ -58,6 +62,11 @@ class MainActivity : ComponentActivity() {
                                 onClick = { tab = 1 },
                                 text = { Text(stringResource(R.string.tab_equalizer)) },
                             )
+                            Tab(
+                                selected = tab == 2,
+                                onClick = { tab = 2 },
+                                text = { Text(stringResource(R.string.tab_studies)) },
+                            )
                         }
                         when (tab) {
                             0 -> HomeScreen(
@@ -72,19 +81,38 @@ class MainActivity : ComponentActivity() {
                                         AudioControlService.stop(this@MainActivity)
                                     }
                                 },
-                                onGainChange = { AudioControlService.setGain(this@MainActivity, it) },
+                                onGainChange = {
+                                    AudioControlService.setGain(this@MainActivity, it)
+                                    // Adjusting the volume means the user wants to hear it: turn it on.
+                                    ensureRunning()
+                                },
                                 onModeChange = { AudioControlService.setMode(this@MainActivity, it) },
+                                onNightModeChange = { AudioControlService.setNightMode(this@MainActivity, it) },
+                                onTimerChange = { AudioControlService.setTimer(this@MainActivity, it) },
+                                onScheduleChange = { AudioControlService.setSchedule(this@MainActivity, it) },
                             )
 
-                            else -> EqualizerScreen(
+                            1 -> EqualizerScreen(
                                 state = state,
-                                onEqChange = { AudioControlService.setEq(this@MainActivity, it) },
+                                onClarityChange = { AudioControlService.setClarity(this@MainActivity, it) },
+                                onHearingAgeChange = { AudioControlService.setHearingAge(this@MainActivity, it) },
+                                onEqChange = {
+                                    AudioControlService.setEq(this@MainActivity, it)
+                                    ensureRunning()
+                                },
                             )
+
+                            else -> StudiesScreen()
                         }
                     }
                 }
             }
         }
+    }
+
+    /** Starts the background service if it is off; the settings were already saved. */
+    private fun ensureRunning() {
+        if (!AudioControlService.state.value.running) AudioControlService.start(this)
     }
 
     private fun needsNotificationPermission() =

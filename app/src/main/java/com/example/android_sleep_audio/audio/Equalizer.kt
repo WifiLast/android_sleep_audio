@@ -41,6 +41,17 @@ object Equalizer {
         DARK(listOf(0f, 0f, 0f, 0f, -1f, -3f, -7f, -12f, -18f, -24f)),
     }
 
+    /**
+     * Clarity at low volume: trims rumble, boxiness (250–500 Hz) and harsh top end while leaving
+     * the 1–4 kHz presence range, where speech and melody detail live, at full level.
+     */
+    val CLARITY: List<Float> = listOf(-6f, -5f, -3f, -3f, -2f, 0f, 0f, 0f, -1f, -3f)
+
+    /** Adds cut-only curves band by band; the result is still cut-only and clamped. */
+    fun combine(vararg curves: List<Float>): List<Float> = normalize(
+        List(BAND_COUNT) { band -> curves.sumOf { it.getOrElse(band) { 0f }.toDouble() }.toFloat() },
+    )
+
     /** Clamps to the allowed range, snaps to 0.5 dB and pads/truncates to [BAND_COUNT] bands. */
     fun normalize(bands: List<Float>): List<Float> = List(BAND_COUNT) { i ->
         snap(bands.getOrElse(i) { 0f }.coerceIn(MIN_BAND_DB, MAX_BAND_DB))

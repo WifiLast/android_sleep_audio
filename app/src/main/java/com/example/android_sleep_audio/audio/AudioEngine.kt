@@ -24,11 +24,14 @@ sealed interface EngineStatus {
 data class AudioSettings(
     val gainDb: Float,
     val eqDb: List<Float> = Equalizer.FLAT,
+    /** Limiter that softens sudden loud passages (it can only reduce level). */
+    val nightMode: Boolean = false,
 ) {
     /** Applies the safety rules: attenuation and band cuts only, never amplification. */
     fun clamped() = AudioSettings(
         gainDb = AudioEngine.clamp(gainDb),
         eqDb = Equalizer.normalize(eqDb),
+        nightMode = nightMode,
     )
 }
 
@@ -80,9 +83,12 @@ class AudioEngine(private val onStatusChanged: (EngineStatus) -> Unit) {
         val next = settings.clamped()
         val changedBands = next.eqDb.indices.filter { next.eqDb[it] != current.eqDb[it] }
         val gainChanged = next.gainDb != current.gainDb
+        // The limiter threshold follows the gain, so it needs an update when either changes.
+        val limiterChanged = gainChanged || next.nightMode != current.nightMode
         current = next
         effects().forEach { effect ->
             if (gainChanged) effect.safely { setInputGainAllChannelsTo(next.gainDb) }
+            if (limiterChanged) effect.safely { setLimiterAllChannelsTo(limiter()) }
             changedBands.forEach { band -> effect.safely { setPreEqBandAllChannelsTo(band, eqBand(band)) } }
         }
     }
@@ -93,6 +99,8 @@ class AudioEngine(private val onStatusChanged: (EngineStatus) -> Unit) {
     fun appliedGainsDb(): List<Float> = effects().map { it.getInputGainByChannelIndex(0) }
 
     /** Equalizer band gains currently configured on each attached effect (channel 0). */
+    fun appliedLimiters(): List<DynamicsProcessing.Limiter> = effects().map { it.getLimiterByChannelIndex(0) }
+
     fun appliedEqDb(): List<List<Float>> = effects().map { effect ->
         List(Equalizer.BAND_COUNT) { effect.getPreEqBandByChannelIndex(0, it).gain }
     }
@@ -129,6 +137,22 @@ class AudioEngine(private val onStatusChanged: (EngineStatus) -> Unit) {
         status = EngineStatus.Sessions(sessionEffects.size)
     }
 
+    /**
+     * Night mode: sudden peaks (the kind of intermittent noise linked to lost deep sleep) are
+     * compressed. The limiter runs after the input gain, so its threshold is placed relative to
+     * the current attenuation; otherwise a heavily attenuated signal would never reach it.
+     */
+    private fun limiter() = DynamicsProcessing.Limiter(
+        /* inUse = */ true,
+        /* enabled = */ current.nightMode,
+        /* linkGroup = */ 0,
+        /* attackTime = */ NIGHT_ATTACK_MS,
+        /* releaseTime = */ NIGHT_RELEASE_MS,
+        /* ratio = */ NIGHT_RATIO,
+        /* threshold = */ nightThresholdDb(current.gainDb),
+        /* postGain = */ 0f,
+    )
+
     private fun eqBand(band: Int) =
         DynamicsProcessing.EqBand(true, Equalizer.BAND_CUTOFFS_HZ[band], current.eqDb[band])
 
@@ -142,10 +166,11 @@ class AudioEngine(private val onStatusChanged: (EngineStatus) -> Unit) {
             /* preEqInUse = */ true, Equalizer.BAND_COUNT,
             /* mbcInUse = */ false, 0,
             /* postEqInUse = */ false, 0,
-            /* limiterInUse = */ false,
+            /* limiterInUse = */ true,
         )
             .setInputGainAllChannelsTo(current.gainDb)
             .setPreEqAllChannelsTo(eq)
+            .setLimiterAllChannelsTo(limiter())
             .build()
 
         DynamicsProcessing(EFFECT_PRIORITY, sessionId, config).also { effect ->
@@ -191,6 +216,14 @@ class AudioEngine(private val onStatusChanged: (EngineStatus) -> Unit) {
         private const val EFFECT_PRIORITY = Int.MAX_VALUE
         private const val TAG = "AudioEngine"
 
+        /** Peaks more than this far above typical attenuated music level get compressed. */
+        const val NIGHT_HEADROOM_DB = -12f
+        const val NIGHT_RATIO = 8f
+        private const val NIGHT_ATTACK_MS = 1f
+        private const val NIGHT_RELEASE_MS = 250f
+
         fun clamp(db: Float) = db.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+
+        fun nightThresholdDb(gainDb: Float) = clamp(gainDb) + NIGHT_HEADROOM_DB
     }
 }

@@ -9,6 +9,9 @@ import android.util.Log
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import com.example.android_sleep_audio.audio.SleepTimer
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -23,8 +26,14 @@ import com.example.android_sleep_audio.audio.EngineStatus
 import com.example.android_sleep_audio.service.AudioControlService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import androidx.compose.ui.test.performScrollTo
+import com.example.android_sleep_audio.audio.ScheduleConfig
+import com.example.android_sleep_audio.audio.SleepSchedule
+import com.example.android_sleep_audio.data.SettingsStore
 import org.junit.runner.RunWith
 
 /** Runs on a real device: checks the effect attaches and the gain follows the controls. */
@@ -35,6 +44,101 @@ class SleepAudioDeviceTest {
     val compose = createAndroidComposeRule<MainActivity>()
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private lateinit var savedSchedule: ScheduleConfig
+    private var wasRunning = false
+
+    /** Tests run at any time of day, so the sleep-hours schedule is off unless a test sets it. */
+    @Before
+    fun disableSchedule() {
+        savedSchedule = SettingsStore(context).schedule
+        wasRunning = AudioControlService.state.value.running
+        compose.runOnUiThread {
+            AudioControlService.stop(context)
+            AudioControlService.setSchedule(context, savedSchedule.copy(enabled = false))
+        }
+        waitFor("service stopped before test") { !AudioControlService.state.value.running }
+    }
+
+    /** Puts the user's schedule and on/off state back exactly as they were. */
+    @After
+    fun restoreUserState() {
+        compose.runOnUiThread {
+            AudioControlService.stop(context)
+            AudioControlService.setSchedule(context, savedSchedule)
+        }
+        waitFor("service stopped after test") { !AudioControlService.state.value.running }
+        if (wasRunning) {
+            compose.runOnUiThread { AudioControlService.start(context) }
+            waitFor("user's service restored") { AudioControlService.state.value.running }
+        }
+    }
+
+    /**
+     * The global effect must sit on every output that is currently playing (e.g. Bluetooth
+     * A2DP), not only on the speaker output. Meaningful when something is playing.
+     */
+    @Test
+    fun globalEffectIsOnEveryActiveOutput() {
+        compose.runOnUiThread {
+            AudioControlService.setMode(context, EngineMode.GLOBAL)
+            AudioControlService.start(context)
+        }
+        waitFor("service running") { AudioControlService.state.value.running }
+        Thread.sleep(500)
+
+        val threads = shell("dumpsys media.audio_flinger").split(Regex("(?m)^Output thread ")).drop(1)
+        val active = threads.filter { "Standby: no" in it }
+        active.forEach { thread ->
+            val name = thread.substringAfter("name ").substringBefore(",")
+            val devices = Regex("Output devices: (.*)").find(thread)?.groupValues?.get(1)
+            val hasEffect = "DynamicsProcessing" in thread
+            Log.i(TAG, "active output $name -> $devices, DynamicsProcessing=$hasEffect")
+            assertTrue("DynamicsProcessing on active output $name ($devices)", hasEffect)
+        }
+        if (active.isEmpty()) Log.i(TAG, "nothing playing; no active output to check")
+    }
+
+    @Test
+    fun sleepHoursApplySleepEqAndNightModeWithManualOverride() {
+        val saved = AudioControlService.state.value
+        val now = SleepSchedule.minuteOfDayNow()
+        val window = savedSchedule.copy(
+            enabled = true,
+            startMinute = (now + 24 * 60 - 60) % (24 * 60),
+            endMinute = (now + 60) % (24 * 60),
+            applySleepEq = true,
+            applyNightMode = true,
+        )
+        compose.runOnUiThread {
+            AudioControlService.setMode(context, EngineMode.GLOBAL)
+            AudioControlService.setEq(context, Equalizer.FLAT)
+            AudioControlService.setNightMode(context, false)
+            AudioControlService.setSchedule(context, window)
+            AudioControlService.start(context)
+        }
+        waitFor("sleep hours active") { AudioControlService.state.value.scheduleActive }
+        waitFor("sleep EQ applied") { AudioControlService.state.value.eqDb == Equalizer.Preset.SLEEP.bandsDb }
+        waitFor("night mode automatic") { AudioControlService.state.value.nightMode }
+        compose.onNodeWithText("On automatically during sleep hours").performScrollTo().assertExists()
+
+        // A manual change during sleep hours wins, without touching the daytime settings.
+        compose.onNodeWithContentDescription("Night mode").performScrollTo().performClick()
+        waitFor("night mode overridden off") { !AudioControlService.state.value.nightMode }
+        assertEquals("daytime EQ kept", Equalizer.FLAT, SettingsStore(context).eqDb)
+
+        // Leaving sleep hours restores the daytime settings.
+        compose.runOnUiThread { AudioControlService.setSchedule(context, window.copy(enabled = false)) }
+        waitFor("daytime EQ back") { AudioControlService.state.value.eqDb == Equalizer.FLAT }
+        assertTrue("daytime night mode back", !AudioControlService.state.value.nightMode)
+
+        compose.runOnUiThread { AudioControlService.stop(context) }
+        waitFor("service stopped after fade") { !AudioControlService.state.value.running }
+        compose.runOnUiThread {
+            AudioControlService.setEq(context, saved.eqDb)
+            AudioControlService.setNightMode(context, saved.nightMode)
+        }
+    }
 
     @Test
     fun globalEffectAttachesAndGainIsApplied() {
@@ -108,6 +212,54 @@ class SleepAudioDeviceTest {
     }
 
     @Test
+    fun nightModeLimiterFollowsGain() {
+        val engine = AudioEngine { }
+        try {
+            engine.start(EngineMode.GLOBAL, AudioSettings(-20f, nightMode = true))
+            engine.appliedLimiters().single().let {
+                assertTrue("limiter enabled", it.isEnabled)
+                assertEquals(AudioEngine.nightThresholdDb(-20f), it.threshold)
+                assertEquals(AudioEngine.NIGHT_RATIO, it.ratio)
+                assertEquals("limiter never adds gain", 0f, it.postGain)
+            }
+
+            engine.apply(AudioSettings(-35f, nightMode = true))
+            assertEquals(AudioEngine.nightThresholdDb(-35f), engine.appliedLimiters().single().threshold)
+
+            engine.apply(AudioSettings(-35f, nightMode = false))
+            assertTrue("limiter disabled", !engine.appliedLimiters().single().isEnabled)
+        } finally {
+            engine.stop()
+        }
+    }
+
+    @Test
+    fun nightModeSwitchAndSleepTimerReachService() {
+        val saved = AudioControlService.state.value
+        compose.runOnUiThread {
+            AudioControlService.setMode(context, EngineMode.GLOBAL)
+            AudioControlService.setNightMode(context, false)
+            AudioControlService.start(context)
+        }
+        waitFor("service running") { AudioControlService.state.value.running }
+
+        compose.onNodeWithContentDescription("Night mode").performScrollTo().performClick()
+        waitFor("night mode on") { AudioControlService.state.value.nightMode }
+
+        // The screen is on (the user is active), so the timer waits instead of counting down.
+        compose.onNodeWithText("15 min").performScrollTo().performClick()
+        waitFor("timer armed") { AudioControlService.state.value.timerMinutes == 15 }
+        assertEquals("waits for inactivity", 0L, AudioControlService.state.value.timerEndsAtElapsed)
+        compose.onNodeWithText("15 min timer starts when you stop using the phone (screen off).").assertExists()
+        compose.onNodeWithText("Off").performScrollTo().performClick()
+        waitFor("timer cancelled") { AudioControlService.state.value.timerMinutes == 0 }
+
+        compose.runOnUiThread { AudioControlService.stop(context) }
+        waitFor("service stopped after fade") { !AudioControlService.state.value.running }
+        compose.runOnUiThread { AudioControlService.setNightMode(context, saved.nightMode) }
+    }
+
+    @Test
     fun perSessionEffectAttachesToPlayerSession() {
         val track = AudioTrack.Builder()
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
@@ -144,7 +296,7 @@ class SleepAudioDeviceTest {
             AudioControlService.setGain(context, -20f)
         }
 
-        val switch = compose.onNode(isToggleable())
+        val switch = compose.onNode(isToggleable() and hasContentDescription("Extra quiet"))
         switch.assertIsOff()
         // Same call the switch makes; started directly because the switch would also open the
         // notification-permission dialog, which adb cannot answer on this device.

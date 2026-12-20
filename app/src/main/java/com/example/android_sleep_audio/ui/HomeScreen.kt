@@ -1,8 +1,22 @@
 package com.example.android_sleep_audio.ui
 
+import android.app.TimePickerDialog
 import android.media.AudioManager
+import android.os.SystemClock
+import android.text.format.DateFormat
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.graphics.Color
+import com.example.android_sleep_audio.audio.ScheduleConfig
+import com.example.android_sleep_audio.audio.SleepSchedule
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.example.android_sleep_audio.audio.SleepTimer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,6 +63,9 @@ fun HomeScreen(
     onEnabledChange: (Boolean) -> Unit,
     onGainChange: (Float) -> Unit,
     onModeChange: (EngineMode) -> Unit,
+    onNightModeChange: (Boolean) -> Unit,
+    onTimerChange: (Int) -> Unit,
+    onScheduleChange: (ScheduleConfig) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -59,6 +76,9 @@ fun HomeScreen(
     ) {
         EnableCard(state, onEnabledChange)
         FineVolumeCard(state.gainDb, onGainChange)
+        SleepHoursCard(state.schedule, state.scheduleActive, onScheduleChange)
+        NightModeCard(state.nightMode, state.scheduleActive && state.schedule.applyNightMode, onNightModeChange)
+        SleepTimerCard(state.timerMinutes, state.timerEndsAtElapsed, onTimerChange)
         SystemVolumeCard()
         ModeCard(state.mode, onModeChange)
     }
@@ -82,7 +102,11 @@ private fun EnableCard(state: ControlState, onEnabledChange: (Boolean) -> Unit) 
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            Switch(checked = state.running, onCheckedChange = onEnabledChange)
+            Switch(
+                checked = state.running,
+                onCheckedChange = onEnabledChange,
+                modifier = Modifier.semantics { contentDescription = "Extra quiet" },
+            )
         }
     }
 }
@@ -132,6 +156,148 @@ private fun FineVolumeCard(gainDb: Float, onGainChange: (Float) -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun SleepHoursCard(
+    config: ScheduleConfig,
+    active: Boolean,
+    onChange: (ScheduleConfig) -> Unit,
+) {
+    val context = LocalContext.current
+    fun pickTime(initial: Int, onPicked: (Int) -> Unit) {
+        TimePickerDialog(
+            context,
+            { _, hour, minute -> onPicked(hour * 60 + minute) },
+            initial / 60,
+            initial % 60,
+            DateFormat.is24HourFormat(context),
+        ).show()
+    }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.sleep_hours), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = stringResource(
+                            if (active) R.string.sleep_hours_active else R.string.sleep_hours_summary,
+                            SleepSchedule.formatMinute(config.endMinute),
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (active) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                    )
+                }
+                Switch(
+                    checked = config.enabled,
+                    onCheckedChange = { onChange(config.copy(enabled = it)) },
+                    modifier = Modifier.semantics { contentDescription = "Sleep hours" },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { pickTime(config.startMinute) { onChange(config.copy(startMinute = it)) } }) {
+                    Text(stringResource(R.string.sleep_hours_from, SleepSchedule.formatMinute(config.startMinute)))
+                }
+                OutlinedButton(onClick = { pickTime(config.endMinute) { onChange(config.copy(endMinute = it)) } }) {
+                    Text(stringResource(R.string.sleep_hours_to, SleepSchedule.formatMinute(config.endMinute)))
+                }
+            }
+            CheckRow(
+                checked = config.applySleepEq,
+                label = stringResource(R.string.sleep_hours_eq),
+                onChange = { onChange(config.copy(applySleepEq = it)) },
+            )
+            CheckRow(
+                checked = config.applyNightMode,
+                label = stringResource(R.string.sleep_hours_night),
+                onChange = { onChange(config.copy(applyNightMode = it)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CheckRow(checked: Boolean, label: String, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, onValueChange = onChange, role = Role.Checkbox),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+@Composable
+private fun NightModeCard(enabled: Boolean, automatic: Boolean, onChange: (Boolean) -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.night_mode), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(R.string.night_mode_summary), style = MaterialTheme.typography.bodySmall)
+                if (automatic) {
+                    Text(
+                        stringResource(R.string.night_mode_automatic),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = onChange,
+                modifier = Modifier.semantics { contentDescription = "Night mode" },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SleepTimerCard(timerMinutes: Int, endsAtElapsed: Long, onTimerChange: (Int) -> Unit) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(endsAtElapsed) {
+        while (endsAtElapsed > 0) {
+            now = SystemClock.elapsedRealtime()
+            delay(1_000)
+        }
+    }
+    val remainingMs = (endsAtElapsed - now).coerceAtLeast(0)
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text(stringResource(R.string.sleep_timer), style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = when {
+                    endsAtElapsed > 0 -> stringResource(R.string.sleep_timer_running, formatDuration(remainingMs))
+                    timerMinutes > 0 -> stringResource(R.string.sleep_timer_waiting, timerMinutes)
+                    else -> stringResource(R.string.sleep_timer_summary)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (timerMinutes > 0) MaterialTheme.colorScheme.primary else Color.Unspecified,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = timerMinutes == 0,
+                    onClick = { onTimerChange(0) },
+                    label = { Text(stringResource(R.string.sleep_timer_off)) },
+                )
+                SleepTimer.OPTIONS_MINUTES.forEach { minutes ->
+                    FilterChip(
+                        selected = timerMinutes == minutes,
+                        onClick = { onTimerChange(minutes) },
+                        label = { Text(stringResource(R.string.sleep_timer_minutes, minutes)) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSeconds = ms / 1000
+    return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
 
 /** Amplitude ratio as a percentage, e.g. −20 dB → 10 %. */

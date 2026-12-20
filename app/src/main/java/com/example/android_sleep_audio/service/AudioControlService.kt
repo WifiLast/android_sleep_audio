@@ -1,5 +1,6 @@
 package com.example.android_sleep_audio.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,21 +11,31 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.android_sleep_audio.MainActivity
 import com.example.android_sleep_audio.R
 import com.example.android_sleep_audio.audio.AudioEngine
 import com.example.android_sleep_audio.audio.AudioSettings
-import com.example.android_sleep_audio.audio.Equalizer
 import com.example.android_sleep_audio.audio.EngineMode
 import com.example.android_sleep_audio.audio.EngineStatus
+import com.example.android_sleep_audio.audio.Equalizer
+import com.example.android_sleep_audio.audio.HearingProfile
+import com.example.android_sleep_audio.audio.InactivityTimer
+import com.example.android_sleep_audio.audio.ScheduleConfig
+import com.example.android_sleep_audio.audio.ScheduleOverrides
+import com.example.android_sleep_audio.audio.SleepSchedule
+import com.example.android_sleep_audio.audio.SleepTimer
 import com.example.android_sleep_audio.data.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,9 +47,30 @@ import kotlin.math.sign
 data class ControlState(
     val running: Boolean = false,
     val gainDb: Float = 0f,
+    /** Equalizer currently in effect (the Sleep preset during sleep hours). */
     val eqDb: List<Float> = Equalizer.FLAT,
     val mode: EngineMode = EngineMode.GLOBAL,
     val status: EngineStatus = EngineStatus.Idle,
+    /** Night mode currently in effect (on automatically during sleep hours). */
+    val nightMode: Boolean = false,
+    /** Selected sleep-timer length, or 0 when no timer is set. */
+    val timerMinutes: Int = 0,
+    /** [SystemClock.elapsedRealtime] when the countdown ends, or 0 while waiting for inactivity. */
+    val timerEndsAtElapsed: Long = 0L,
+    val schedule: ScheduleConfig = ScheduleConfig(),
+    val scheduleActive: Boolean = false,
+    val clarity: Boolean = true,
+    /** Listener age for hearing compensation; 0 = off. */
+    val hearingAge: Int = 0,
+    /** What actually reaches the effect: equalizer + clarity + hearing compensation. */
+    val totalEqDb: List<Float> = Equalizer.FLAT,
+)
+
+/** Equalizer, clarity curve and age compensation combined; still cut-only. */
+fun totalEq(eqDb: List<Float>, clarity: Boolean, hearingAge: Int): List<Float> = Equalizer.combine(
+    eqDb,
+    if (clarity) Equalizer.CLARITY else Equalizer.FLAT,
+    HearingProfile.compensationDb(hearingAge),
 )
 
 /**
@@ -57,12 +89,22 @@ class AudioControlService : Service() {
     private var engineStarted = false
     private var stopping = false
 
+    private val timer = InactivityTimer()
+    private var timerMinutes = 0
+
+    /** Fade kept after a finished timer when the player ignored the pause key. */
+    private var heldFadeDb = 0f
+
+    private var scheduleActive = false
+    private var overrides = ScheduleOverrides()
+
     /** Moves volume and every EQ band towards the target in small steps, so changes never click. */
     private val rampStep = object : Runnable {
         override fun run() {
             applied = AudioSettings(
                 gainDb = stepTowards(applied.gainDb, target.gainDb),
                 eqDb = applied.eqDb.zip(target.eqDb, ::stepTowards),
+                nightMode = target.nightMode,
             )
             engine.apply(applied)
             if (applied != target) {
@@ -70,6 +112,33 @@ class AudioControlService : Service() {
             } else {
                 onRampFinished?.also { onRampFinished = null }?.invoke()
             }
+        }
+    }
+
+    private val timerTick = object : Runnable {
+        override fun run() {
+            if (!timer.counting) return
+            if (timer.isFinished(SystemClock.elapsedRealtime())) {
+                onTimerFinished()
+            } else {
+                rampTo(desiredSettings())
+                handler.postDelayed(this, TIMER_TICK_MS)
+            }
+        }
+    }
+
+    private val restoreAfterPause = Runnable {
+        // Only lift the fade once playback has really stopped, so nothing jumps back up mid-song.
+        if (!getSystemService(AudioManager::class.java).isMusicActive) {
+            heldFadeDb = 0f
+            rampTo(desiredSettings())
+        }
+    }
+
+    private val scheduleTick = object : Runnable {
+        override fun run() {
+            evaluateSchedule()
+            handler.postDelayed(this, SCHEDULE_TICK_MS)
         }
     }
 
@@ -84,18 +153,37 @@ class AudioControlService : Service() {
         }
     }
 
+    /** Tracks phone activity for the sleep timer: screen off = inactive, unlock = active. */
+    private val activityReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> onUserInactive()
+                Intent.ACTION_USER_PRESENT -> onUserActive()
+                // Without a lock screen there is no USER_PRESENT; a screen-on then means use.
+                Intent.ACTION_SCREEN_ON ->
+                    if (!getSystemService(KeyguardManager::class.java).isKeyguardLocked) onUserActive()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         settings = SettingsStore(this)
         engine = AudioEngine { status ->
             mutableState.update { it.copy(status = status) }
         }
-        val filter = IntentFilter().apply {
+        val sessionFilter = IntentFilter().apply {
             addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
             addAction(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
         }
         // Players in other apps send these broadcasts, so the receiver must be exported.
-        ContextCompat.registerReceiver(this, sessionReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        ContextCompat.registerReceiver(this, sessionReceiver, sessionFilter, ContextCompat.RECEIVER_EXPORTED)
+        val activityFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(this, activityReceiver, activityFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,6 +196,13 @@ class AudioControlService : Service() {
             ACTION_SET_GAIN -> changeGain(intent!!.getFloatExtra(EXTRA_GAIN, settings.gainDb))
             ACTION_SET_EQ -> changeEq(intent!!.getFloatArrayExtra(EXTRA_EQ)?.toList() ?: settings.eqDb)
             ACTION_SET_MODE -> handleModeChange()
+            ACTION_SET_NIGHT -> changeNightMode(intent!!.getBooleanExtra(EXTRA_NIGHT, settings.nightMode))
+            ACTION_SET_TIMER -> setTimer(intent!!.getIntExtra(EXTRA_MINUTES, 0))
+            ACTION_SCHEDULE_CHANGED -> evaluateSchedule(configChanged = true)
+            ACTION_SOUND_CHANGED -> {
+                publishState()
+                if (engineStarted && !stopping) rampTo(desiredSettings())
+            }
         }
         return START_STICKY
     }
@@ -124,16 +219,20 @@ class AudioControlService : Service() {
         stopping = false
         onRampFinished = null
         if (!settings.enabled) settings.enabled = true
+        scheduleActive = SleepSchedule.isActive(settings.schedule, SleepSchedule.minuteOfDayNow())
         if (!engineStarted) {
-            // Start directly at the saved values: the jump only ever goes quieter, never louder.
-            applied = savedSettings()
+            // Start directly at the target values: the jump only ever goes quieter, never louder.
+            applied = desiredSettings()
             target = applied
             engine.start(settings.mode, applied)
             engineStarted = true
+            handler.removeCallbacks(scheduleTick)
+            handler.postDelayed(scheduleTick, SCHEDULE_TICK_MS)
         } else {
-            // Re-enabled during the stop fade: glide back to the saved values.
-            rampTo(savedSettings())
+            // Re-enabled during the stop fade: glide back.
+            rampTo(desiredSettings())
         }
+        mutableState.update { it.copy(running = true) }
         publishState()
         QuietTileService.requestUpdate(this)
     }
@@ -145,50 +244,151 @@ class AudioControlService : Service() {
             return
         }
         stopping = true
+        cancelTimer()
+        publishState()
         // Fade back to normal volume and a flat EQ instead of jumping, then release the effect.
         rampTo(AudioSettings(AudioEngine.MAX_GAIN_DB, Equalizer.FLAT)) { finish() }
     }
 
     private fun finish() {
         handler.removeCallbacks(rampStep)
+        handler.removeCallbacks(scheduleTick)
+        cancelTimer()
         engine.stop()
         engineStarted = false
         stopping = false
+        scheduleActive = false
+        overrides = ScheduleOverrides()
         mutableState.update { it.copy(running = false) }
+        publishBaseState(this)
         QuietTileService.requestUpdate(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun changeGain(db: Float) {
-        val clamped = AudioEngine.clamp(db)
-        settings.gainDb = clamped
-        mutableState.update { it.copy(gainDb = clamped) }
+        settings.gainDb = AudioEngine.clamp(db)
+        // A fade held after a finished timer is released once the user picks a volume again.
+        heldFadeDb = 0f
+        publishState()
         if (engineStarted && !stopping) {
-            rampTo(target.copy(gainDb = clamped))
+            rampTo(desiredSettings())
             updateNotification()
         }
     }
 
+    /** During sleep hours a manual EQ change overrides the Sleep preset until the window ends. */
     private fun changeEq(bands: List<Float>) {
         val normalized = Equalizer.normalize(bands)
-        settings.eqDb = normalized
-        mutableState.update { it.copy(eqDb = normalized) }
-        if (engineStarted && !stopping) rampTo(target.copy(eqDb = normalized))
+        if (scheduleActive && settings.schedule.applySleepEq) {
+            overrides = overrides.copy(eqDb = normalized)
+        } else {
+            settings.eqDb = normalized
+        }
+        publishState()
+        if (engineStarted && !stopping) rampTo(desiredSettings())
+    }
+
+    private fun changeNightMode(enabled: Boolean) {
+        if (scheduleActive && settings.schedule.applyNightMode) {
+            overrides = overrides.copy(nightMode = enabled)
+        } else {
+            settings.nightMode = enabled
+        }
+        publishState()
+        if (engineStarted && !stopping) rampTo(desiredSettings())
+    }
+
+    private fun evaluateSchedule(configChanged: Boolean = false) {
+        val active = SleepSchedule.isActive(settings.schedule, SleepSchedule.minuteOfDayNow())
+        if (active == scheduleActive && !configChanged) return
+        // Manual night-time changes last only until the window ends (or starts again).
+        if (active != scheduleActive) overrides = ScheduleOverrides()
+        scheduleActive = active
+        publishState()
+        if (engineStarted && !stopping) rampTo(desiredSettings())
     }
 
     private fun handleModeChange() {
-        val mode = settings.mode
-        mutableState.update { it.copy(mode = mode) }
+        mutableState.update { it.copy(mode = settings.mode) }
         if (engineStarted && !stopping) {
             handler.removeCallbacks(rampStep)
-            applied = savedSettings()
+            applied = desiredSettings()
             target = applied
-            engine.start(mode, applied)
+            engine.start(settings.mode, applied)
         }
     }
 
-    private fun savedSettings() = AudioSettings(settings.gainDb, settings.eqDb)
+    private fun setTimer(minutes: Int) {
+        cancelTimer()
+        if (minutes > 0 && engineStarted && !stopping) {
+            timerMinutes = minutes
+            val interactive = getSystemService(PowerManager::class.java).isInteractive
+            timer.arm(minutes * 60_000L, SystemClock.elapsedRealtime(), userActive = interactive)
+            if (timer.counting) handler.post(timerTick)
+        }
+        publishState()
+        if (engineStarted && !stopping) rampTo(desiredSettings())
+    }
+
+    private fun onUserInactive() {
+        if (!timer.armed || timer.counting) return
+        timer.onInactive(SystemClock.elapsedRealtime())
+        handler.removeCallbacks(timerTick)
+        handler.post(timerTick)
+        publishState()
+    }
+
+    private fun onUserActive() {
+        if (!timer.counting) return
+        timer.onActive()
+        handler.removeCallbacks(timerTick)
+        publishState()
+        // Undo any fade that already started: the user is awake and using the phone.
+        if (engineStarted && !stopping) rampTo(desiredSettings())
+    }
+
+    private fun cancelTimer() {
+        handler.removeCallbacks(timerTick)
+        handler.removeCallbacks(restoreAfterPause)
+        timer.cancel()
+        timerMinutes = 0
+        heldFadeDb = 0f
+    }
+
+    private fun onTimerFinished() {
+        handler.removeCallbacks(timerTick)
+        timer.cancel()
+        timerMinutes = 0
+        heldFadeDb = -SleepTimer.FADE_DEPTH_DB
+        publishState()
+        rampTo(desiredSettings())
+        pausePlayback()
+        handler.postDelayed(restoreAfterPause, RESTORE_DELAY_MS)
+    }
+
+    /** Sends a media "pause" key to whichever player is active. Needs no permission. */
+    private fun pausePlayback() {
+        val audioManager = getSystemService(AudioManager::class.java)
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+    }
+
+    private fun effectiveSound() = SleepSchedule.resolve(
+        baseEqDb = settings.eqDb,
+        baseNightMode = settings.nightMode,
+        config = settings.schedule,
+        active = scheduleActive,
+        overrides = overrides,
+    )
+
+    /** What the engine should be at: user settings, sleep-hours schedule and sleep-timer fade. */
+    private fun desiredSettings(): AudioSettings {
+        val sound = effectiveSound()
+        val fade = timer.fadeOffsetDb(SystemClock.elapsedRealtime()) + heldFadeDb
+        val eq = totalEq(sound.eqDb, settings.clarity, settings.hearingAge)
+        return AudioSettings(settings.gainDb + fade, eq, sound.nightMode)
+    }
 
     private fun rampTo(settings: AudioSettings, then: (() -> Unit)? = null) {
         target = settings.clamped()
@@ -203,13 +403,21 @@ class AudioControlService : Service() {
     }
 
     private fun publishState() {
+        val sound = effectiveSound()
         mutableState.update {
             it.copy(
-                running = true,
                 gainDb = settings.gainDb,
-                eqDb = settings.eqDb,
+                eqDb = sound.eqDb,
+                nightMode = sound.nightMode,
                 mode = settings.mode,
                 status = engine.status,
+                timerMinutes = timerMinutes,
+                timerEndsAtElapsed = timer.endsAt,
+                schedule = settings.schedule,
+                scheduleActive = scheduleActive,
+                clarity = settings.clarity,
+                hearingAge = settings.hearingAge,
+                totalEqDb = totalEq(sound.eqDb, settings.clarity, settings.hearingAge),
             )
         }
     }
@@ -266,9 +474,13 @@ class AudioControlService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(rampStep)
+        handler.removeCallbacks(scheduleTick)
+        cancelTimer()
         unregisterReceiver(sessionReceiver)
+        unregisterReceiver(activityReceiver)
         engine.stop()
         mutableState.update { it.copy(running = false) }
+        publishBaseState(this)
         super.onDestroy()
     }
 
@@ -282,8 +494,14 @@ class AudioControlService : Service() {
         private const val ACTION_SET_GAIN = "com.example.android_sleep_audio.SET_GAIN"
         private const val ACTION_SET_MODE = "com.example.android_sleep_audio.SET_MODE"
         private const val ACTION_SET_EQ = "com.example.android_sleep_audio.SET_EQ"
+        private const val ACTION_SET_NIGHT = "com.example.android_sleep_audio.SET_NIGHT"
+        private const val ACTION_SET_TIMER = "com.example.android_sleep_audio.SET_TIMER"
+        private const val ACTION_SCHEDULE_CHANGED = "com.example.android_sleep_audio.SCHEDULE_CHANGED"
+        private const val ACTION_SOUND_CHANGED = "com.example.android_sleep_audio.SOUND_CHANGED"
         private const val EXTRA_GAIN = "gain_db"
         private const val EXTRA_EQ = "eq_db"
+        private const val EXTRA_NIGHT = "night_mode"
+        private const val EXTRA_MINUTES = "minutes"
         private const val TAG = "AudioControlService"
 
         private const val CHANNEL_ID = "audio_control"
@@ -291,26 +509,62 @@ class AudioControlService : Service() {
         private const val NOTIFICATION_STEP_DB = 1f
         private const val RAMP_STEP_DB = 1f
         private const val RAMP_INTERVAL_MS = 15L
+        private const val TIMER_TICK_MS = 1_000L
+        private const val RESTORE_DELAY_MS = 3_000L
+        private const val SCHEDULE_TICK_MS = 30_000L
 
         private val mutableState = MutableStateFlow(ControlState())
         val state: StateFlow<ControlState> = mutableState.asStateFlow()
 
         /** Seeds the shared state from storage so the UI shows saved values before the service runs. */
         fun initState(context: Context) {
-            if (mutableState.value.running) return
-            val settings = SettingsStore(context)
-            mutableState.update { it.copy(gainDb = settings.gainDb, eqDb = settings.eqDb, mode = settings.mode) }
+            if (!mutableState.value.running) publishBaseState(context)
         }
 
-        fun setEq(context: Context, bandsDb: List<Float>) {
-            val normalized = Equalizer.normalize(bandsDb)
-            if (state.value.running) {
-                context.startService(
-                    intent(context, ACTION_SET_EQ).putExtra(EXTRA_EQ, normalized.toFloatArray()),
+        /** While the service is off, the UI shows and edits the saved daytime settings. */
+        private fun publishBaseState(context: Context) {
+            val settings = SettingsStore(context)
+            mutableState.update {
+                it.copy(
+                    gainDb = settings.gainDb,
+                    eqDb = settings.eqDb,
+                    mode = settings.mode,
+                    nightMode = settings.nightMode,
+                    schedule = settings.schedule,
+                    scheduleActive = false,
+                    timerMinutes = 0,
+                    timerEndsAtElapsed = 0L,
+                    clarity = settings.clarity,
+                    hearingAge = settings.hearingAge,
+                    totalEqDb = totalEq(settings.eqDb, settings.clarity, settings.hearingAge),
                 )
+            }
+        }
+
+        fun setClarity(context: Context, enabled: Boolean) {
+            SettingsStore(context).clarity = enabled
+            onSoundSettingChanged(context)
+        }
+
+        /** Sets the listener age for hearing compensation (0 = off). */
+        fun setHearingAge(context: Context, age: Int) {
+            SettingsStore(context).hearingAge =
+                if (age <= 0) 0 else age.coerceIn(HearingProfile.MIN_AGE, HearingProfile.MAX_AGE)
+            onSoundSettingChanged(context)
+        }
+
+        private fun onSoundSettingChanged(context: Context) {
+            if (state.value.running) {
+                context.startService(intent(context, ACTION_SOUND_CHANGED))
             } else {
-                SettingsStore(context).eqDb = normalized
-                mutableState.update { it.copy(eqDb = normalized) }
+                val settings = SettingsStore(context)
+                mutableState.update {
+                    it.copy(
+                        clarity = settings.clarity,
+                        hearingAge = settings.hearingAge,
+                        totalEqDb = totalEq(settings.eqDb, settings.clarity, settings.hearingAge),
+                    )
+                }
             }
         }
 
@@ -333,10 +587,46 @@ class AudioControlService : Service() {
             }
         }
 
+        fun setEq(context: Context, bandsDb: List<Float>) {
+            val normalized = Equalizer.normalize(bandsDb)
+            if (state.value.running) {
+                context.startService(
+                    intent(context, ACTION_SET_EQ).putExtra(EXTRA_EQ, normalized.toFloatArray()),
+                )
+            } else {
+                SettingsStore(context).eqDb = normalized
+                mutableState.update { it.copy(eqDb = normalized) }
+            }
+        }
+
         fun setMode(context: Context, mode: EngineMode) {
             SettingsStore(context).mode = mode
             mutableState.update { it.copy(mode = mode) }
             if (state.value.running) context.startService(intent(context, ACTION_SET_MODE))
+        }
+
+        fun setNightMode(context: Context, enabled: Boolean) {
+            if (state.value.running) {
+                context.startService(intent(context, ACTION_SET_NIGHT).putExtra(EXTRA_NIGHT, enabled))
+            } else {
+                SettingsStore(context).nightMode = enabled
+                mutableState.update { it.copy(nightMode = enabled) }
+            }
+        }
+
+        /** Arms a sleep timer of [minutes] (0 cancels). Starts the service if it is off. */
+        fun setTimer(context: Context, minutes: Int) {
+            if (!state.value.running) {
+                if (minutes <= 0) return
+                start(context)
+            }
+            context.startService(intent(context, ACTION_SET_TIMER).putExtra(EXTRA_MINUTES, minutes))
+        }
+
+        fun setSchedule(context: Context, config: ScheduleConfig) {
+            SettingsStore(context).schedule = config
+            mutableState.update { it.copy(schedule = config) }
+            if (state.value.running) context.startService(intent(context, ACTION_SCHEDULE_CHANGED))
         }
 
         private fun intent(context: Context, action: String) =
