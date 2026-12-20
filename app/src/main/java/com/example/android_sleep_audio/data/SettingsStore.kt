@@ -32,6 +32,16 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean(KEY_CLARITY, true)
         set(value) = prefs.edit { putBoolean(KEY_CLARITY, value) }
 
+    /** Level of generated sounds relative to their steady −20 dBFS output (≤ 0 dB). */
+    var soundLevelDb: Float
+        get() = prefs.getFloat(KEY_SOUND_LEVEL, -12f).coerceIn(-40f, 0f)
+        set(value) = prefs.edit { putFloat(KEY_SOUND_LEVEL, value.coerceIn(-40f, 0f)) }
+
+    /** How long a generated sound plays before it fades out by itself. */
+    var soundMinutes: Int
+        get() = prefs.getInt(KEY_SOUND_MINUTES, 30)
+        set(value) = prefs.edit { putInt(KEY_SOUND_MINUTES, value) }
+
     /** Listener age for hearing compensation; 0 = off. */
     var hearingAge: Int
         get() = prefs.getInt(KEY_HEARING_AGE, 0)
@@ -89,6 +99,8 @@ class SettingsStore(context: Context) {
         const val MINUTES_PER_DAY = 24 * 60
         const val KEY_CLARITY = "clarity"
         const val KEY_HEARING_AGE = "hearing_age"
+        const val KEY_SOUND_LEVEL = "sound_level_db"
+        const val KEY_SOUND_MINUTES = "sound_minutes"
         const val KEY_DEFAULTS_VERSION = "defaults_version"
         const val DEFAULTS_VERSION = 2
         const val DEFAULT_GAIN_DB = -20f

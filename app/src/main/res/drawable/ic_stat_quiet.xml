@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Monochrome speaker with a single small wave: notification and tile icon. -->
+<!-- Monochrome whisper icon for the notification and Quick Settings tile: speaker with fading waves. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -7,5 +7,24 @@
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M7,9v6h4l5,5V4l-5,5H7zM18.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02z" />
+        android:pathData="M3.5,9.5h2.5v5h-2.5a0.8,0.8 0,0 1,-0.8 -0.8v-3.4a0.8,0.8 0,0 1,0.8 -0.8zM6,9.5l3.6,-3.3q0.9,-0.7 0.9,0.4v10.8q0,1.1 -0.9,0.4L6,14.5z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="1"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:pathData="M12.9,10.2A3,3 0,0 1,12.9 13.8" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeAlpha="0.6"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M15.4,8.3A6.1,6.1 0,0 1,15.4 15.7" />
+    <!-- The whisper trails off into dots -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.45"
+        android:pathData="M18.9,8.1m-0.85,0a0.85,0.85 0,1 1,1.7 0a0.85,0.85 0,1 1,-1.7 0M19.8,12m-0.85,0a0.85,0.85 0,1 1,1.7 0a0.85,0.85 0,1 1,-1.7 0M18.9,15.9m-0.85,0a0.85,0.85 0,1 1,1.7 0a0.85,0.85 0,1 1,-1.7 0" />
 </vector>

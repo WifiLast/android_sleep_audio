@@ -33,6 +33,8 @@ import org.junit.Test
 import androidx.compose.ui.test.performScrollTo
 import com.example.android_sleep_audio.audio.ScheduleConfig
 import com.example.android_sleep_audio.audio.HearingProfile
+import com.example.android_sleep_audio.audio.SoundType
+import androidx.compose.ui.test.onAllNodesWithText
 import com.example.android_sleep_audio.audio.SleepSchedule
 import com.example.android_sleep_audio.data.SettingsStore
 import org.junit.runner.RunWith
@@ -130,6 +132,51 @@ class SleepAudioDeviceTest {
             AudioControlService.setClarity(context, saved.clarity)
             AudioControlService.setHearingAge(context, saved.hearingAge)
             AudioControlService.setEq(context, saved.eqDb)
+        }
+    }
+
+    @Test
+    fun generatedSoundPlaysThroughTheEffectAndStops() {
+        val saved = AudioControlService.state.value
+        compose.runOnUiThread {
+            AudioControlService.setMode(context, EngineMode.GLOBAL)
+            AudioControlService.setSoundLevel(context, -40f) // as quiet as possible during the test
+            AudioControlService.setSoundMinutes(context, 15)
+        }
+        compose.onNodeWithText("Sounds").performClick()
+        compose.onNodeWithContentDescription("Play Pink noise").performScrollTo().performClick()
+        waitFor("pink noise playing") { AudioControlService.state.value.sound == SoundType.PINK_NOISE }
+        assertTrue("Extra quiet turned on for the sound", AudioControlService.state.value.running)
+        val remaining = AudioControlService.state.value.soundEndsAtElapsed - android.os.SystemClock.elapsedRealtime()
+        assertTrue("stops by itself after ~15 min", remaining in (14 * 60_000L)..(15 * 60_000L))
+
+        Thread.sleep(800)
+        val playback = shell("dumpsys audio")
+        val ourPid = android.os.Process.myPid()
+        assertTrue(
+            "our AudioTrack is playing",
+            playback.lines().any { "u/pid:" in it && "/$ourPid " in it && "state:started" in it },
+        )
+        val flinger = shell("dumpsys media.audio_flinger")
+        val active = flinger.split(Regex("(?m)^Output thread ")).drop(1).filter { "Standby: no" in it }
+        active.forEach { thread ->
+            Log.i(
+                TAG,
+                "sound test output ${thread.substringAfter("name ").substringBefore(",")}: " +
+                    "${Regex("Output devices: (.*)").find(thread)?.groupValues?.get(1)} " +
+                    "flags=${Regex("AudioStreamOut: \\S+ flags (.*)").find(thread)?.groupValues?.get(1)} " +
+                    "ourTrack=${Regex("(?m)^\\s+\\d+\\s+\\S+\\s+$ourPid/").containsMatchIn(thread)} " +
+                    "DynamicsProcessing=${"DynamicsProcessing" in thread}",
+            )
+        }
+        assertTrue("effect on every active output", active.all { "DynamicsProcessing" in it })
+
+        compose.onAllNodesWithText("Stop")[0].performScrollTo().performClick()
+        waitFor("sound stopped") { AudioControlService.state.value.sound == null }
+
+        compose.runOnUiThread {
+            AudioControlService.setSoundLevel(context, saved.soundLevelDb)
+            AudioControlService.setSoundMinutes(context, saved.soundMinutes)
         }
     }
 

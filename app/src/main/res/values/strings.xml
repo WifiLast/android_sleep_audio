@@ -36,6 +36,18 @@
     <string name="tab_volume">Volume</string>
     <string name="tab_equalizer">Equalizer</string>
     <string name="tab_studies">Studies</string>
+    <string name="tab_sounds">Sounds</string>
+
+    <string name="sounds_title">Sounds from the studies</string>
+    <string name="sounds_summary">Steady, quiet sounds that play through Extra quiet, so your fine volume, equalizer and night mode apply. They fade in gently and always stop by themselves, with no all-night playback.</string>
+    <string name="sounds_playing">Playing · fades out and stops in %1$s</string>
+    <string name="sounds_level">Sound level: %1$s</string>
+    <string name="sounds_duration">Stops after</string>
+    <string name="sounds_play">Play</string>
+    <string name="sounds_stop">Stop</string>
+    <string name="sounds_headphones_ok">Headphones connected</string>
+    <string name="sounds_headphones_needed">Needs headphones: each ear must hear its own tone</string>
+    <string name="sounds_not_included">Not included: sound pulses timed to slow brain waves. They only helped when an EEG timed each pulse to the sleeper\'s brain waves; untimed pulses are sudden sounds that can disturb sleep.</string>
 
     <string name="night_mode">Night mode</string>
     <string name="night_mode_summary">Softens sudden loud passages.</string>

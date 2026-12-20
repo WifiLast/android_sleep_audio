@@ -36,6 +36,8 @@ import com.example.android_sleep_audio.audio.ScheduleConfig
 import com.example.android_sleep_audio.audio.ScheduleOverrides
 import com.example.android_sleep_audio.audio.SleepSchedule
 import com.example.android_sleep_audio.audio.SleepTimer
+import com.example.android_sleep_audio.audio.SoundPlayer
+import com.example.android_sleep_audio.audio.SoundType
 import com.example.android_sleep_audio.data.SettingsStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +66,12 @@ data class ControlState(
     val hearingAge: Int = 0,
     /** What actually reaches the effect: equalizer + clarity + hearing compensation. */
     val totalEqDb: List<Float> = Equalizer.FLAT,
+    /** Generated sound currently playing, or null. */
+    val sound: SoundType? = null,
+    /** [SystemClock.elapsedRealtime] when the generated sound stops by itself. */
+    val soundEndsAtElapsed: Long = 0L,
+    val soundLevelDb: Float = -12f,
+    val soundMinutes: Int = 30,
 )
 
 /** Equalizer, clarity curve and age compensation combined; still cut-only. */
@@ -97,6 +105,13 @@ class AudioControlService : Service() {
 
     private var scheduleActive = false
     private var overrides = ScheduleOverrides()
+
+    private var player: SoundPlayer? = null
+    private var sound: SoundType? = null
+    private var soundEndsAt = 0L
+
+    /** Generated sounds never play all night: they fade out by themselves. */
+    private val soundAutoStop = Runnable { stopSound(SOUND_FADE_OUT_MS) }
 
     /** Moves volume and every EQ band towards the target in small steps, so changes never click. */
     private val rampStep = object : Runnable {
@@ -199,6 +214,14 @@ class AudioControlService : Service() {
             ACTION_SET_NIGHT -> changeNightMode(intent!!.getBooleanExtra(EXTRA_NIGHT, settings.nightMode))
             ACTION_SET_TIMER -> setTimer(intent!!.getIntExtra(EXTRA_MINUTES, 0))
             ACTION_SCHEDULE_CHANGED -> evaluateSchedule(configChanged = true)
+            ACTION_PLAY_SOUND -> intent!!.getStringExtra(EXTRA_SOUND)
+                ?.let { runCatching { SoundType.valueOf(it) }.getOrNull() }
+                ?.let(::playSound)
+            ACTION_STOP_SOUND -> stopSound(SOUND_FADE_MANUAL_MS)
+            ACTION_SOUND_LEVEL -> {
+                player?.setLevel(settings.soundLevelDb)
+                publishState()
+            }
             ACTION_SOUND_CHANGED -> {
                 publishState()
                 if (engineStarted && !stopping) rampTo(desiredSettings())
@@ -245,6 +268,8 @@ class AudioControlService : Service() {
         }
         stopping = true
         cancelTimer()
+        // Stop generated sound first: the stop fade raises the level back to normal.
+        stopSound(SOUND_FADE_MANUAL_MS)
         publishState()
         // Fade back to normal volume and a flat EQ instead of jumping, then release the effect.
         rampTo(AudioSettings(AudioEngine.MAX_GAIN_DB, Equalizer.FLAT)) { finish() }
@@ -254,6 +279,7 @@ class AudioControlService : Service() {
         handler.removeCallbacks(rampStep)
         handler.removeCallbacks(scheduleTick)
         cancelTimer()
+        stopSound(0)
         engine.stop()
         engineStarted = false
         stopping = false
@@ -361,10 +387,46 @@ class AudioControlService : Service() {
         timer.cancel()
         timerMinutes = 0
         heldFadeDb = -SleepTimer.FADE_DEPTH_DB
+        stopSound(SOUND_FADE_MANUAL_MS)
         publishState()
         rampTo(desiredSettings())
         pausePlayback()
         handler.postDelayed(restoreAfterPause, RESTORE_DELAY_MS)
+    }
+
+    /**
+     * Plays a generated sound through the running effect (so fine volume, EQ and night mode
+     * apply), fading in, and schedules its automatic fade-out after the chosen duration.
+     */
+    private fun playSound(type: SoundType) {
+        if (!engineStarted || stopping) return
+        stopSound(0)
+        val newPlayer = try {
+            SoundPlayer(type, settings.soundLevelDb)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not create sound player", e)
+            return
+        }
+        // In per-app mode the effect attaches to this session; in global mode it is already covered.
+        engine.onSessionOpened(newPlayer.sessionId)
+        newPlayer.start(SOUND_FADE_IN_MS)
+        player = newPlayer
+        sound = type
+        val durationMs = settings.soundMinutes * 60_000L
+        soundEndsAt = SystemClock.elapsedRealtime() + durationMs
+        handler.postDelayed(soundAutoStop, (durationMs - SOUND_FADE_OUT_MS).coerceAtLeast(0))
+        publishState()
+    }
+
+    private fun stopSound(fadeMs: Long) {
+        handler.removeCallbacks(soundAutoStop)
+        val old = player ?: return
+        player = null
+        sound = null
+        soundEndsAt = 0L
+        val session = old.sessionId
+        old.stop(fadeMs) { handler.post { if (engineStarted) engine.onSessionClosed(session) } }
+        publishState()
     }
 
     /** Sends a media "pause" key to whichever player is active. Needs no permission. */
@@ -418,6 +480,10 @@ class AudioControlService : Service() {
                 clarity = settings.clarity,
                 hearingAge = settings.hearingAge,
                 totalEqDb = totalEq(sound.eqDb, settings.clarity, settings.hearingAge),
+                sound = this.sound,
+                soundEndsAtElapsed = soundEndsAt,
+                soundLevelDb = settings.soundLevelDb,
+                soundMinutes = settings.soundMinutes,
             )
         }
     }
@@ -476,6 +542,7 @@ class AudioControlService : Service() {
         handler.removeCallbacks(rampStep)
         handler.removeCallbacks(scheduleTick)
         cancelTimer()
+        stopSound(0)
         unregisterReceiver(sessionReceiver)
         unregisterReceiver(activityReceiver)
         engine.stop()
@@ -498,6 +565,14 @@ class AudioControlService : Service() {
         private const val ACTION_SET_TIMER = "com.example.android_sleep_audio.SET_TIMER"
         private const val ACTION_SCHEDULE_CHANGED = "com.example.android_sleep_audio.SCHEDULE_CHANGED"
         private const val ACTION_SOUND_CHANGED = "com.example.android_sleep_audio.SOUND_CHANGED"
+        private const val ACTION_PLAY_SOUND = "com.example.android_sleep_audio.PLAY_SOUND"
+        private const val ACTION_STOP_SOUND = "com.example.android_sleep_audio.STOP_SOUND"
+        private const val ACTION_SOUND_LEVEL = "com.example.android_sleep_audio.SOUND_LEVEL"
+        private const val EXTRA_SOUND = "sound"
+        private const val SOUND_FADE_IN_MS = 5_000L
+        private const val SOUND_FADE_OUT_MS = 60_000L
+        private const val SOUND_FADE_MANUAL_MS = 1_500L
+        val SOUND_MINUTES_OPTIONS = listOf(15, 30, 45, 60, 90)
         private const val EXTRA_GAIN = "gain_db"
         private const val EXTRA_EQ = "eq_db"
         private const val EXTRA_NIGHT = "night_mode"
@@ -537,8 +612,34 @@ class AudioControlService : Service() {
                     clarity = settings.clarity,
                     hearingAge = settings.hearingAge,
                     totalEqDb = totalEq(settings.eqDb, settings.clarity, settings.hearingAge),
+                    sound = null,
+                    soundEndsAtElapsed = 0L,
+                    soundLevelDb = settings.soundLevelDb,
+                    soundMinutes = settings.soundMinutes,
                 )
             }
+        }
+
+        /** Plays a generated sound; turns Extra quiet on first, since sounds play through it. */
+        fun playSound(context: Context, type: SoundType) {
+            if (!state.value.running) start(context)
+            context.startService(intent(context, ACTION_PLAY_SOUND).putExtra(EXTRA_SOUND, type.name))
+        }
+
+        fun stopSound(context: Context) {
+            if (state.value.running) context.startService(intent(context, ACTION_STOP_SOUND))
+        }
+
+        fun setSoundLevel(context: Context, db: Float) {
+            SettingsStore(context).soundLevelDb = db
+            mutableState.update { it.copy(soundLevelDb = SettingsStore(context).soundLevelDb) }
+            if (state.value.running) context.startService(intent(context, ACTION_SOUND_LEVEL))
+        }
+
+        /** Duration for the next sound; a playing sound keeps its current end time. */
+        fun setSoundMinutes(context: Context, minutes: Int) {
+            SettingsStore(context).soundMinutes = minutes
+            mutableState.update { it.copy(soundMinutes = minutes) }
         }
 
         fun setClarity(context: Context, enabled: Boolean) {

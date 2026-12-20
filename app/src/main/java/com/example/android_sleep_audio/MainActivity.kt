@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.example.android_sleep_audio.ui.EqualizerScreen
+import com.example.android_sleep_audio.ui.SoundsScreen
 import com.example.android_sleep_audio.ui.StudiesScreen
 import androidx.core.content.ContextCompat
 import com.example.android_sleep_audio.data.SettingsStore
@@ -65,6 +66,11 @@ class MainActivity : ComponentActivity() {
                             Tab(
                                 selected = tab == 2,
                                 onClick = { tab = 2 },
+                                text = { Text(stringResource(R.string.tab_sounds)) },
+                            )
+                            Tab(
+                                selected = tab == 3,
+                                onClick = { tab = 3 },
                                 text = { Text(stringResource(R.string.tab_studies)) },
                             )
                         }
@@ -100,6 +106,14 @@ class MainActivity : ComponentActivity() {
                                     AudioControlService.setEq(this@MainActivity, it)
                                     ensureRunning()
                                 },
+                            )
+
+                            2 -> SoundsScreen(
+                                state = state,
+                                onPlay = { AudioControlService.playSound(this@MainActivity, it) },
+                                onStop = { AudioControlService.stopSound(this@MainActivity) },
+                                onLevelChange = { AudioControlService.setSoundLevel(this@MainActivity, it) },
+                                onMinutesChange = { AudioControlService.setSoundMinutes(this@MainActivity, it) },
                             )
 
                             else -> StudiesScreen()

@@ -36,7 +36,7 @@ object Studies {
                 "(below 1 Hz) deepened slow-wave sleep and improved memory. Mistimed pulses did " +
                 "nothing.",
             limitation = "Needs live EEG measurement; a phone app cannot reproduce it.",
-            inThisApp = "Not included, because it cannot work without EEG.",
+            inThisApp = "Not included: it needs EEG timing, and untimed pulses are sudden sounds that can disturb sleep.",
         ),
         Study(
             title = "Delta binaural beats (pilot 2022; 3 Hz beat study)",
@@ -45,7 +45,7 @@ object Studies {
                 "0–3 Hz beats (e.g. 250 Hz left, 253 Hz right ear). A 2023 review of 14 studies " +
                 "could not confirm that the beats change brain waves at all.",
             limitation = "20–24 participants, no placebo group, needs headphones.",
-            inThisApp = "Not included. The app adjusts your own audio rather than generating tones.",
+            inThisApp = "Sounds tab: delta binaural beat (250 Hz / 253 Hz), quiet and with automatic stop. Needs headphones.",
         ),
         Study(
             title = "White and pink noise as sleep aids (reviews 2021 and 2022)",
@@ -53,7 +53,7 @@ object Studies {
             finding = "Positive results in about 33% of white-noise and 82% of pink-noise studies, " +
                 "but methods varied too much for strong conclusions. No short-term harms found.",
             limitation = "Review of 34 and 38 heterogeneous studies.",
-            inThisApp = "Works with any noise app: use the fine volume to keep it low.",
+            inThisApp = "Sounds tab: white and pink noise, played quietly through Extra quiet and stopping by themselves.",
         ),
     )
 }
