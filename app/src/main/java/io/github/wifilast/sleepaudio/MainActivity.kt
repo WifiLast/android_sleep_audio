@@ -95,6 +95,10 @@ class MainActivity : ComponentActivity() {
                                 onModeChange = { AudioControlService.setMode(this@MainActivity, it) },
                                 onNightModeChange = { AudioControlService.setNightMode(this@MainActivity, it) },
                                 onTimerChange = { AudioControlService.setTimer(this@MainActivity, it) },
+                                onRestoreAfterTimer = { AudioControlService.restoreAfterTimer(this@MainActivity) },
+                                onTimerPausesPlaybackChange = {
+                                    AudioControlService.setTimerPausesPlayback(this@MainActivity, it)
+                                },
                                 onScheduleChange = { AudioControlService.setSchedule(this@MainActivity, it) },
                             )
 

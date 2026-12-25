@@ -3,8 +3,9 @@ package io.github.wifilast.sleepaudio.audio
 import kotlin.math.min
 
 /**
- * Sleep timer fade curve. Sound playing all night was linked to less REM sleep, so the timer
- * gradually lowers the volume during its last minutes and then pauses playback.
+ * Sleep timer fade curve. During its last minutes the timer gradually lowers the volume.
+ * By default it fades all the way down to the quietest level and the audio keeps playing;
+ * pausing playback afterwards is optional.
  */
 object SleepTimer {
     val OPTIONS_MINUTES = listOf(15, 30, 45, 60, 90)
@@ -12,16 +13,19 @@ object SleepTimer {
     /** The fade runs over the last 10 minutes (or the whole timer if it is shorter). */
     const val FADE_WINDOW_MS = 10 * 60_000L
 
-    /** Extra attenuation reached at the end of the fade, on top of the fine volume. */
+    /** Default extra attenuation reached at the end of the fade, on top of the fine volume. */
     const val FADE_DEPTH_DB = 30f
 
+    /** Fade depth that ends exactly at the engine's quietest level for the given fine volume. */
+    fun depthToFloorDb(gainDb: Float): Float = (AudioEngine.clamp(gainDb) - AudioEngine.MIN_GAIN_DB).coerceAtLeast(0f)
+
     /** Extra gain (≤ 0 dB) to apply with [remainingMs] left on a timer of [totalMs]. */
-    fun fadeOffsetDb(remainingMs: Long, totalMs: Long): Float {
+    fun fadeOffsetDb(remainingMs: Long, totalMs: Long, depthDb: Float = FADE_DEPTH_DB): Float {
         val window = min(FADE_WINDOW_MS, totalMs)
         return when {
-            window <= 0 || remainingMs <= 0 -> -FADE_DEPTH_DB
+            window <= 0 || remainingMs <= 0 -> -depthDb
             remainingMs >= window -> 0f
-            else -> -FADE_DEPTH_DB * (1f - remainingMs.toFloat() / window)
+            else -> -depthDb * (1f - remainingMs.toFloat() / window)
         }
     }
 }
@@ -63,6 +67,6 @@ class InactivityTimer {
 
     fun isFinished(now: Long) = counting && now >= endsAt
 
-    fun fadeOffsetDb(now: Long): Float =
-        if (counting) SleepTimer.fadeOffsetDb(endsAt - now, durationMs) else 0f
+    fun fadeOffsetDb(now: Long, depthDb: Float = SleepTimer.FADE_DEPTH_DB): Float =
+        if (counting) SleepTimer.fadeOffsetDb(endsAt - now, durationMs, depthDb) else 0f
 }

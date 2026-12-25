@@ -191,6 +191,7 @@ class SleepAudioDeviceTest {
             prefs.edit().clear().commit()
             assertTrue("fresh install on", SettingsStore(context).enabled)
             assertTrue("clarity on by default", SettingsStore(context).clarity)
+            assertTrue("timer only fades by default", !SettingsStore(context).timerPausesPlayback)
         } finally {
             prefs.edit().clear().apply {
                 before.forEach { (key, value) ->
@@ -359,6 +360,13 @@ class SleepAudioDeviceTest {
         compose.onNodeWithText("15 min timer starts when you stop using the phone (screen off).").assertExists()
         compose.onNodeWithText("Off").performScrollTo().performClick()
         waitFor("timer cancelled") { AudioControlService.state.value.timerMinutes == 0 }
+
+        // Pausing after the fade is off by default and can be switched on.
+        val pausedBefore = AudioControlService.state.value.timerPausesPlayback
+        assertTrue("fade-only by default", !pausedBefore || SettingsStore(context).timerPausesPlayback)
+        compose.onNodeWithText("Also pause playback after fading out").performScrollTo().performClick()
+        waitFor("pause option toggled") { AudioControlService.state.value.timerPausesPlayback != pausedBefore }
+        compose.runOnUiThread { AudioControlService.setTimerPausesPlayback(context, pausedBefore) }
 
         compose.runOnUiThread { AudioControlService.stop(context) }
         waitFor("service stopped after fade") { !AudioControlService.state.value.running }

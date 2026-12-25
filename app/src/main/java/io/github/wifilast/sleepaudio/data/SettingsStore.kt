@@ -42,6 +42,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt(KEY_SOUND_MINUTES, 30)
         set(value) = prefs.edit { putInt(KEY_SOUND_MINUTES, value) }
 
+    /** Pause playback when the sleep timer ends; off by default (the audio just fades out softly). */
+    var timerPausesPlayback: Boolean
+        get() = prefs.getBoolean(KEY_TIMER_PAUSES, false)
+        set(value) = prefs.edit { putBoolean(KEY_TIMER_PAUSES, value) }
+
     /** Listener age for hearing compensation; 0 = off. */
     var hearingAge: Int
         get() = prefs.getInt(KEY_HEARING_AGE, 0)
@@ -101,6 +106,7 @@ class SettingsStore(context: Context) {
         const val KEY_HEARING_AGE = "hearing_age"
         const val KEY_SOUND_LEVEL = "sound_level_db"
         const val KEY_SOUND_MINUTES = "sound_minutes"
+        const val KEY_TIMER_PAUSES = "timer_pauses_playback"
         const val KEY_DEFAULTS_VERSION = "defaults_version"
         const val DEFAULTS_VERSION = 2
         const val DEFAULT_GAIN_DB = -20f

@@ -65,6 +65,8 @@ fun HomeScreen(
     onModeChange: (EngineMode) -> Unit,
     onNightModeChange: (Boolean) -> Unit,
     onTimerChange: (Int) -> Unit,
+    onRestoreAfterTimer: () -> Unit,
+    onTimerPausesPlaybackChange: (Boolean) -> Unit,
     onScheduleChange: (ScheduleConfig) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -78,7 +80,15 @@ fun HomeScreen(
         FineVolumeCard(state.gainDb, onGainChange)
         SleepHoursCard(state.schedule, state.scheduleActive, onScheduleChange)
         NightModeCard(state.nightMode, state.scheduleActive && state.schedule.applyNightMode, onNightModeChange)
-        SleepTimerCard(state.timerMinutes, state.timerEndsAtElapsed, onTimerChange)
+        SleepTimerCard(
+            timerMinutes = state.timerMinutes,
+            endsAtElapsed = state.timerEndsAtElapsed,
+            fadedOut = state.timerFadedOut,
+            pausesPlayback = state.timerPausesPlayback,
+            onTimerChange = onTimerChange,
+            onRestore = onRestoreAfterTimer,
+            onPausesPlaybackChange = onTimerPausesPlaybackChange,
+        )
         SystemVolumeCard()
         ModeCard(state.mode, onModeChange)
     }
@@ -255,7 +265,15 @@ private fun NightModeCard(enabled: Boolean, automatic: Boolean, onChange: (Boole
 }
 
 @Composable
-private fun SleepTimerCard(timerMinutes: Int, endsAtElapsed: Long, onTimerChange: (Int) -> Unit) {
+private fun SleepTimerCard(
+    timerMinutes: Int,
+    endsAtElapsed: Long,
+    fadedOut: Boolean,
+    pausesPlayback: Boolean,
+    onTimerChange: (Int) -> Unit,
+    onRestore: () -> Unit,
+    onPausesPlaybackChange: (Boolean) -> Unit,
+) {
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(endsAtElapsed) {
         while (endsAtElapsed > 0) {
@@ -289,6 +307,22 @@ private fun SleepTimerCard(timerMinutes: Int, endsAtElapsed: Long, onTimerChange
                         onClick = { onTimerChange(minutes) },
                         label = { Text(stringResource(R.string.sleep_timer_minutes, minutes)) },
                     )
+                }
+            }
+            CheckRow(
+                checked = pausesPlayback,
+                label = stringResource(R.string.sleep_timer_pause_option),
+                onChange = onPausesPlaybackChange,
+            )
+            if (fadedOut) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Text(
+                        stringResource(R.string.sleep_timer_faded_out),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = onRestore) { Text(stringResource(R.string.sleep_timer_restore)) }
                 }
             }
         }

@@ -1,5 +1,7 @@
 package io.github.wifilast.sleepaudio
 
+import io.github.wifilast.sleepaudio.audio.AudioEngine
+import io.github.wifilast.sleepaudio.audio.InactivityTimer
 import io.github.wifilast.sleepaudio.audio.SleepTimer
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -25,6 +27,25 @@ class SleepTimerTest {
     fun shortTimerFadesOverItsWholeLength() {
         assertEquals(0f, SleepTimer.fadeOffsetDb(5 * minute, 5 * minute))
         assertEquals(-15f, SleepTimer.fadeOffsetDb(150_000, 5 * minute), 0.01f)
+    }
+
+    @Test
+    fun defaultFadeEndsAtTheQuietestLevelForAnyFineVolume() {
+        listOf(0f, -25f, -51.5f, -60f).forEach { gain ->
+            val depth = SleepTimer.depthToFloorDb(gain)
+            val end = gain + SleepTimer.fadeOffsetDb(0, 30 * minute, depth)
+            assertEquals("fine volume $gain", AudioEngine.MIN_GAIN_DB, end, 0.001f)
+            // Halfway through the fade window it is halfway down, in dB.
+            assertEquals(gain - depth / 2, gain + SleepTimer.fadeOffsetDb(5 * minute, 30 * minute, depth), 0.01f)
+        }
+        assertEquals(0f, SleepTimer.depthToFloorDb(-60f))
+    }
+
+    @Test
+    fun inactivityTimerUsesTheGivenDepth() {
+        val timer = InactivityTimer()
+        timer.arm(15 * minute, now = 0, userActive = false)
+        assertEquals(-35f, timer.fadeOffsetDb(now = 15 * minute, depthDb = 35f))
     }
 
     @Test

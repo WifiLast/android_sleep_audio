@@ -72,6 +72,10 @@ data class ControlState(
     val soundEndsAtElapsed: Long = 0L,
     val soundLevelDb: Float = -12f,
     val soundMinutes: Int = 30,
+    /** The sleep timer has finished and the audio is held at the quietest level. */
+    val timerFadedOut: Boolean = false,
+    /** Pause playback when the timer ends (off by default). */
+    val timerPausesPlayback: Boolean = false,
 )
 
 /** Equalizer, clarity curve and age compensation combined; still cut-only. */
@@ -218,6 +222,8 @@ class AudioControlService : Service() {
                 ?.let { runCatching { SoundType.valueOf(it) }.getOrNull() }
                 ?.let(::playSound)
             ACTION_STOP_SOUND -> stopSound(SOUND_FADE_MANUAL_MS)
+            ACTION_RESTORE_FADE -> restoreFade()
+            ACTION_TIMER_OPTIONS -> publishState()
             ACTION_SOUND_LEVEL -> {
                 player?.setLevel(settings.soundLevelDb)
                 publishState()
@@ -382,16 +388,30 @@ class AudioControlService : Service() {
         heldFadeDb = 0f
     }
 
+    /**
+     * The fade has reached the quietest level. By default the audio simply keeps playing there,
+     * nearly silent; only if the user enabled it is playback paused and generated sound stopped.
+     */
     private fun onTimerFinished() {
         handler.removeCallbacks(timerTick)
         timer.cancel()
         timerMinutes = 0
-        heldFadeDb = -SleepTimer.FADE_DEPTH_DB
-        stopSound(SOUND_FADE_MANUAL_MS)
+        heldFadeDb = -SleepTimer.depthToFloorDb(settings.gainDb)
+        if (settings.timerPausesPlayback) {
+            stopSound(SOUND_FADE_MANUAL_MS)
+            pausePlayback()
+            handler.postDelayed(restoreAfterPause, RESTORE_DELAY_MS)
+        }
         publishState()
         rampTo(desiredSettings())
-        pausePlayback()
-        handler.postDelayed(restoreAfterPause, RESTORE_DELAY_MS)
+    }
+
+    /** Lifts the fade held after a finished timer, back to the fine volume. */
+    private fun restoreFade() {
+        handler.removeCallbacks(restoreAfterPause)
+        heldFadeDb = 0f
+        publishState()
+        if (engineStarted && !stopping) rampTo(desiredSettings())
     }
 
     /**
@@ -447,7 +467,8 @@ class AudioControlService : Service() {
     /** What the engine should be at: user settings, sleep-hours schedule and sleep-timer fade. */
     private fun desiredSettings(): AudioSettings {
         val sound = effectiveSound()
-        val fade = timer.fadeOffsetDb(SystemClock.elapsedRealtime()) + heldFadeDb
+        val fade = timer.fadeOffsetDb(SystemClock.elapsedRealtime(), SleepTimer.depthToFloorDb(settings.gainDb)) +
+            heldFadeDb
         val eq = totalEq(sound.eqDb, settings.clarity, settings.hearingAge)
         return AudioSettings(settings.gainDb + fade, eq, sound.nightMode)
     }
@@ -484,6 +505,8 @@ class AudioControlService : Service() {
                 soundEndsAtElapsed = soundEndsAt,
                 soundLevelDb = settings.soundLevelDb,
                 soundMinutes = settings.soundMinutes,
+                timerFadedOut = heldFadeDb != 0f,
+                timerPausesPlayback = settings.timerPausesPlayback,
             )
         }
     }
@@ -568,6 +591,8 @@ class AudioControlService : Service() {
         private const val ACTION_PLAY_SOUND = "io.github.wifilast.sleepaudio.PLAY_SOUND"
         private const val ACTION_STOP_SOUND = "io.github.wifilast.sleepaudio.STOP_SOUND"
         private const val ACTION_SOUND_LEVEL = "io.github.wifilast.sleepaudio.SOUND_LEVEL"
+        private const val ACTION_RESTORE_FADE = "io.github.wifilast.sleepaudio.RESTORE_FADE"
+        private const val ACTION_TIMER_OPTIONS = "io.github.wifilast.sleepaudio.TIMER_OPTIONS"
         private const val EXTRA_SOUND = "sound"
         private const val SOUND_FADE_IN_MS = 5_000L
         private const val SOUND_FADE_OUT_MS = 60_000L
@@ -616,8 +641,21 @@ class AudioControlService : Service() {
                     soundEndsAtElapsed = 0L,
                     soundLevelDb = settings.soundLevelDb,
                     soundMinutes = settings.soundMinutes,
+                    timerFadedOut = false,
+                    timerPausesPlayback = settings.timerPausesPlayback,
                 )
             }
+        }
+
+        /** Brings the volume back after the sleep timer faded it out. */
+        fun restoreAfterTimer(context: Context) {
+            if (state.value.running) context.startService(intent(context, ACTION_RESTORE_FADE))
+        }
+
+        fun setTimerPausesPlayback(context: Context, enabled: Boolean) {
+            SettingsStore(context).timerPausesPlayback = enabled
+            mutableState.update { it.copy(timerPausesPlayback = enabled) }
+            if (state.value.running) context.startService(intent(context, ACTION_TIMER_OPTIONS))
         }
 
         /** Plays a generated sound; turns Extra quiet on first, since sounds play through it. */
